@@ -1,8 +1,6 @@
 import torch
 import torch.nn as nn
 from typing import Dict, Any, List, Tuple, Optional
-from transformers import AutoProcessor, AutoModel, BitsAndBytesConfig
-from peft import LoraConfig, get_peft_model, TaskType
 from torch.utils.data import Dataset, DataLoader
 import time
 import os
@@ -47,24 +45,27 @@ class VLMFineTuningPipeline:
         
         os.makedirs(self.checkpoint_dir, exist_ok=True)
 
-    def setup_model(self) -> Tuple[nn.Module, Optional[AutoProcessor]]:
+    def setup_model(self) -> Tuple[nn.Module, Optional[Any]]:
         """
         Sets up the base model and processor.
         Applies LoRA/QLoRA adapter configurations if requested.
         """
-        # Quantization Config for QLoRA
-        quant_config = None
-        if self.method == "QLoRA" and self.device == "cuda":
-            quant_config = BitsAndBytesConfig(
-                load_in_4bit=True,
-                bnb_4bit_compute_dtype=torch.float16,
-                bnb_4bit_quant_type="nf4",
-                bnb_4bit_use_double_quant=True
-            )
-            
         print(f"[{self.model_name}] Initializing base model weights via method: {self.method}...")
         
         try:
+            from transformers import AutoProcessor, AutoModel, BitsAndBytesConfig
+            from peft import LoraConfig, get_peft_model
+
+            # Quantization Config for QLoRA
+            quant_config = None
+            if self.method == "QLoRA" and self.device == "cuda":
+                quant_config = BitsAndBytesConfig(
+                    load_in_4bit=True,
+                    bnb_4bit_compute_dtype=torch.float16,
+                    bnb_4bit_quant_type="nf4",
+                    bnb_4bit_use_double_quant=True
+                )
+
             # Hugging Face AutoModel loader
             model_id = f"microsoft/{self.model_name.lower()}" if "florence" in self.model_name.lower() else self.model_name
             processor = AutoProcessor.from_pretrained(model_id, trust_remote_code=True)

@@ -1,0 +1,13 @@
+.git
+.pytest_cache
+__pycache__
+tests
+docs
+.venv
+venv
+ocr_raw_output.txt
+BLOG_POST.md
+IEEE_PAPER_DRAFT.md
+task.md
+Dockerfile
+docker-compose.yml

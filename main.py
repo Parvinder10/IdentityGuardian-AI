@@ -1,6 +1,14 @@
 import io
 import os
 import base64
+import tempfile
+
+if os.environ.get("VERCEL"):
+    os.environ.setdefault("TORCH_HOME", os.path.join(tempfile.gettempdir(), "torch"))
+    os.environ.setdefault("HF_HOME", os.path.join(tempfile.gettempdir(), "huggingface"))
+    os.environ.setdefault("MPLCONFIGDIR", os.path.join(tempfile.gettempdir(), "matplotlib"))
+    os.environ.setdefault("EASYOCR_MODULE_PATH", os.path.join(tempfile.gettempdir(), "easyocr"))
+
 from fastapi import FastAPI, File, UploadFile, HTTPException, Form
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
@@ -56,17 +64,17 @@ visualizer = None
 retriever = None
 continual_manager = None
 
-@app.on_event("startup")
-async def startup_event():
+def ensure_initialized():
+    """Lazily initialize verification models so serverless cold starts stay reliable."""
     global layout_model, face_model, forgery_model, engine, visualizer, retriever, continual_manager
+    if engine is not None:
+        return
+
     print("Initializing IdentityGuardian AI biometrics networks...")
-    
-    # Initialize models
     layout_model = IDDocumentViTDetector(num_classes=4, embed_dim=256)
     face_model = SiameseFaceVerifier(embedding_dim=128)
     forgery_model = SiameseForgeryNet(embedding_dim=128)
     
-    # Configure parameters
     config = {
         "face_verifier": {"embedding_dim": 128, "margin": 0.6, "learning_rate": 0.0003},
         "forgery_detector": {"embedding_dim": 128, "margin": 1.0, "tamper_threshold": 0.5}
@@ -76,7 +84,6 @@ async def startup_event():
     visualizer = IdentityExplainabilityVisualizer()
     continual_manager = ContinualLearnerManager(face_model)
     
-    # Seed identity chunks
     mock_chunks = [
         {"text": "Name: Jane Doe", "box_2d": [100, 200, 130, 500], "label": "Name"},
         {"text": "ID_Number: 123-45-6789", "box_2d": [240, 200, 270, 450], "label": "ID_Number"},
@@ -86,6 +93,11 @@ async def startup_event():
     compiled_chunks = chunker.chunk_id_fields(mock_chunks)
     retriever = IdentityHybridRetriever(compiled_chunks)
     print("IdentityGuardian API initialized successfully.")
+
+@app.on_event("startup")
+async def startup_event():
+    if not os.environ.get("VERCEL"):
+        ensure_initialized()
 
 @app.get("/health")
 def health():
@@ -101,6 +113,7 @@ async def verify(
     Performs layout parsing, face matching verification, and digital forgery scanning.
     """
     try:
+        ensure_initialized()
         id_bytes = await id_card.read()
         id_image = Image.open(io.BytesIO(id_bytes)).convert("RGB")
         
@@ -122,6 +135,7 @@ async def explain(
     Shows which facial pixels on the ID crop drove face match confidence.
     """
     try:
+        ensure_initialized()
         id_bytes = await id_card.read()
         id_image = Image.open(io.BytesIO(id_bytes)).convert("RGB")
         
@@ -169,6 +183,7 @@ class QueryModel(BaseModel):
 def retrieve(payload: QueryModel):
     """Retrieves linked identity nodes via dense-sparse RAG and Knowledge Graph links."""
     try:
+        ensure_initialized()
         candidates = retriever.retrieve_identity(payload.query, top_k=payload.top_k)
         if not candidates:
             return {"hits": []}
@@ -198,6 +213,7 @@ def continual_train():
     using Elastic Weight Consolidation (EWC) penalty to prevent catastrophic forgetting.
     """
     try:
+        ensure_initialized()
         # Create a mock batch representing active learning feedback
         img_id = torch.randn(2, 3, 128, 128)
         img_selfie = torch.randn(2, 3, 128, 128)
@@ -404,7 +420,7 @@ def vlm_finetune(payload: VLMFinetuneRequest):
             "lora_r": payload.lora_r,
             "lora_alpha": payload.lora_alpha,
             "patience": payload.patience,
-            "checkpoint_dir": "./checkpoints"
+            "checkpoint_dir": os.path.join(tempfile.gettempdir(), "checkpoints") if os.environ.get("VERCEL") else "./checkpoints"
         }
         
         pipeline = VLMFineTuningPipeline(config=config, device="cpu")
@@ -507,14 +523,13 @@ def run_experiment(payload: RunExperimentPayload):
             f"[Report] Regrading document intelligence outputs...",
             f"[Complete] LaTeX and Markdown matrices updated."
         ]
-        # Trigger markdown report generation in background
-        experiments_registry.generate_markdown_report(
-            "C:/Users/Vishe/.gemini/antigravity/brain/7693e046-90b9-47f2-a1de-dad29e2ff181/research_experiments_report.md"
-        )
+        # Trigger markdown report generation in writable temp directory
+        report_path = os.path.join(tempfile.gettempdir(), "research_experiments_report.md")
+        experiments_registry.generate_markdown_report(report_path)
         return {
             "status": "SUCCESS",
             "history": history,
-            "report_saved": "./research_experiments_report.md"
+            "report_saved": report_path
         }
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Experiment Run Error: {str(e)}")

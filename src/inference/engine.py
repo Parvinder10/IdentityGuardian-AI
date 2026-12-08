@@ -1,3 +1,5 @@
+import os
+import tempfile
 import torch
 import numpy as np
 from PIL import Image
@@ -31,10 +33,25 @@ class MultimodalVerificationEngine:
         
         self.entropy_threshold = 0.60
         self.face_margin = config["face_verifier"]["margin"]
-        
-        # Initialize real OCR reader
-        import easyocr
-        self.ocr_reader = easyocr.Reader(['en'], gpu=False)
+        self._ocr_reader = None
+
+    @property
+    def ocr_reader(self):
+        """Lazily initialize EasyOCR into a writable temp directory on serverless."""
+        if self._ocr_reader is None:
+            import easyocr
+            if os.environ.get("VERCEL"):
+                ocr_dir = os.path.join(tempfile.gettempdir(), "easyocr")
+                os.makedirs(ocr_dir, exist_ok=True)
+                self._ocr_reader = easyocr.Reader(
+                    ['en'],
+                    gpu=False,
+                    model_storage_directory=ocr_dir,
+                    user_network_directory=ocr_dir,
+                )
+            else:
+                self._ocr_reader = easyocr.Reader(['en'], gpu=False)
+        return self._ocr_reader
 
     def _enhance_resolution(self, image: Image.Image, box_2d: List[int]) -> Image.Image:
         """Visual Fallback: Crops text field region, enhances contrast and sharpness to improve OCR."""
@@ -212,8 +229,12 @@ class MultimodalVerificationEngine:
             ocr_results = self.ocr_reader.readtext(np.array(id_image))
             texts = [res[1].strip() for res in ocr_results]
             print(f"[OCR] Extracted raw texts: {texts}")
-            with open("ocr_raw_output.txt", "w", encoding="utf-8") as f:
-                f.write("\n".join(texts))
+            try:
+                debug_path = os.path.join(tempfile.gettempdir(), "ocr_raw_output.txt")
+                with open(debug_path, "w", encoding="utf-8") as f:
+                    f.write("\n".join(texts))
+            except OSError:
+                pass
         except Exception as e:
             print(f"[OCR] EasyOCR failed: {str(e)}")
             texts = []

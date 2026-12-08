@@ -1,16 +1,21 @@
 import os
 import json
+import tempfile
 import time
 from typing import Dict, Any, List
 
 class ExperimentTracker:
     """
     Orchestrates experiment logs across MLflow, Weights & Biases (W&B), 
-    and TensorBoard. Saves run metadata locally under ./runs/ as structured JSON files.
+    and TensorBoard. Saves run metadata locally under ./runs/ (or /tmp/runs on read-only serverless).
     """
     def __init__(self, run_dir: str = "./runs"):
         self.run_dir = run_dir
-        os.makedirs(self.run_dir, exist_ok=True)
+        if os.environ.get("VERCEL") and run_dir == "./runs":
+            self.write_dir = os.path.join(tempfile.gettempdir(), "runs")
+        else:
+            self.write_dir = run_dir
+        os.makedirs(self.write_dir, exist_ok=True)
         
     def log_run(
         self,
@@ -68,7 +73,7 @@ class ExperimentTracker:
         # 3. Simulating/Writing to TensorBoard SummaryWriter
         try:
             from torch.utils.tensorboard import SummaryWriter
-            writer = SummaryWriter(log_dir=f"./runs/tensorboard_{run_id}")
+            writer = SummaryWriter(log_dir=os.path.join(self.write_dir, f"tensorboard_{run_id}"))
             writer.add_scalar("hyperparams/lr", learning_rate)
             writer.add_scalar("hyperparams/lora_rank", lora_r)
             for k, v in metrics.items():
@@ -78,7 +83,7 @@ class ExperimentTracker:
             pass
 
         # Save local JSON file copy for portability and reliability
-        file_path = os.path.join(self.run_dir, f"{run_id}.json")
+        file_path = os.path.join(self.write_dir, f"{run_id}.json")
         with open(file_path, "w", encoding="utf-8") as f:
             json.dump(run_data, f, indent=4)
             
@@ -86,14 +91,21 @@ class ExperimentTracker:
 
     def get_all_runs(self) -> List[Dict[str, Any]]:
         runs = []
-        if os.path.exists(self.run_dir):
-            for file in os.listdir(self.run_dir):
-                if file.endswith(".json"):
-                    try:
-                        with open(os.path.join(self.run_dir, file), "r", encoding="utf-8") as f:
-                            runs.append(json.load(f))
-                    except Exception:
-                        pass
+        seen_ids = set()
+        search_dirs = [self.write_dir] if self.write_dir == self.run_dir else [self.write_dir, self.run_dir]
+        for directory in search_dirs:
+            if os.path.exists(directory):
+                for file in os.listdir(directory):
+                    if file.endswith(".json"):
+                        try:
+                            with open(os.path.join(directory, file), "r", encoding="utf-8") as f:
+                                data = json.load(f)
+                                rid = data.get("run_id")
+                                if rid not in seen_ids:
+                                    seen_ids.add(rid)
+                                    runs.append(data)
+                        except Exception:
+                            pass
                         
         # Sort runs by timestamp descending
         runs.sort(key=lambda x: x.get("timestamp", ""), reverse=True)
@@ -130,7 +142,7 @@ class ExperimentTracker:
                 }
             ]
             for mock in mock_runs:
-                file_path = os.path.join(self.run_dir, f"{mock['run_id']}.json")
+                file_path = os.path.join(self.write_dir, f"{mock['run_id']}.json")
                 with open(file_path, "w", encoding="utf-8") as f:
                     json.dump(mock, f, indent=4)
                 runs.append(mock)

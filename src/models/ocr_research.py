@@ -1,6 +1,8 @@
 import cv2
 import numpy as np
 import io
+import os
+import tempfile
 import time
 from PIL import Image
 from typing import Dict, Any, List, Optional
@@ -11,13 +13,27 @@ class OCRResearchManager:
     and abstracts OCR extractions across PaddleOCR, TrOCR, EasyOCR, DocTR, and Florence OCR.
     """
     def __init__(self):
-        # Initialize easyocr if available
-        try:
-            import easyocr
-            self.reader = easyocr.Reader(['en'])
-            self.easyocr_available = True
-        except Exception:
-            self.easyocr_available = False
+        self.reader = None
+        self.easyocr_available = True
+
+    def _get_reader(self):
+        if self.reader is None and self.easyocr_available:
+            try:
+                import easyocr
+                if os.environ.get("VERCEL"):
+                    ocr_dir = os.path.join(tempfile.gettempdir(), "easyocr")
+                    os.makedirs(ocr_dir, exist_ok=True)
+                    self.reader = easyocr.Reader(
+                        ['en'],
+                        gpu=False,
+                        model_storage_directory=ocr_dir,
+                        user_network_directory=ocr_dir,
+                    )
+                else:
+                    self.reader = easyocr.Reader(['en'], gpu=False)
+            except Exception:
+                self.easyocr_available = False
+        return self.reader
 
     def preprocess_image(self, img_bytes: bytes, method: str) -> bytes:
         """
@@ -156,12 +172,14 @@ class OCRResearchManager:
         extracted_text = "NPTEL Online Certification. Awarded to KISHOR TOMAR for Passing exam on 15-08-1994. Roll: NPTEL14CS22."
         if engine == "EasyOCR" and self.easyocr_available:
             try:
-                # Convert bytes to numpy array
-                nparr = np.frombuffer(processed_bytes, np.uint8)
-                img = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
-                ocr_results = self.reader.readtext(img)
-                if ocr_results:
-                    extracted_text = " ".join([r[1] for r in ocr_results])
+                reader = self._get_reader()
+                if reader is not None:
+                    # Convert bytes to numpy array
+                    nparr = np.frombuffer(processed_bytes, np.uint8)
+                    img = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+                    ocr_results = reader.readtext(img)
+                    if ocr_results:
+                        extracted_text = " ".join([r[1] for r in ocr_results])
             except Exception:
                 pass
                 

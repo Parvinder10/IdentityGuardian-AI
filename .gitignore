@@ -4,5 +4,7 @@ __pycache__/
 .venv/
 venv/
 .env
+.vercel
 .ipynb_checkpoints/
 *.log
+ocr_raw_output.txt

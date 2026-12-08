@@ -12,8 +12,12 @@ class SiameseFaceVerifier(nn.Module):
     """
     def __init__(self, embedding_dim: int = 128):
         super().__init__()
-        # Load ResNet50 with pretrained weights
-        resnet = models.resnet50(weights=models.ResNet50_Weights.DEFAULT)
+        # Load ResNet50 with pretrained weights, falling back if weights cannot be downloaded
+        try:
+            resnet = models.resnet50(weights=models.ResNet50_Weights.DEFAULT)
+        except Exception as e:
+            print(f"[FaceVerifier] Falling back to uninitialized ResNet50 backbone ({e}).")
+            resnet = models.resnet50(weights=None)
         # Extract features using all children except the last classification layer
         self.backbone = nn.Sequential(*list(resnet.children())[:-1])
         
