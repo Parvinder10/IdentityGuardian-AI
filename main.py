@@ -12,10 +12,12 @@ if os.environ.get("VERCEL"):
 from fastapi import FastAPI, File, UploadFile, HTTPException, Form
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
-from PIL import Image
+from PIL import Image, ImageOps
 import numpy as np
 import torch
 from typing import List, Dict, Any, Optional
+
+from src.inference.realtime_vision import detect_and_match_faces
 
 from src.models.document_parser import IDDocumentViTDetector
 from src.models.face_verifier import SiameseFaceVerifier
@@ -76,7 +78,7 @@ def ensure_initialized():
     forgery_model = SiameseForgeryNet(embedding_dim=128)
     
     config = {
-        "face_verifier": {"embedding_dim": 128, "margin": 0.6, "learning_rate": 0.0003},
+        "face_verifier": {"embedding_dim": 128, "margin": 0.363, "learning_rate": 0.0003},
         "forgery_detector": {"embedding_dim": 128, "margin": 1.0, "tamper_threshold": 0.5}
     }
     
@@ -115,12 +117,33 @@ async def verify(
     try:
         ensure_initialized()
         id_bytes = await id_card.read()
-        id_image = Image.open(io.BytesIO(id_bytes)).convert("RGB")
+        id_image = ImageOps.exif_transpose(Image.open(io.BytesIO(id_bytes))).convert("RGB")
         
         selfie_bytes = await selfie.read()
-        selfie_image = Image.open(io.BytesIO(selfie_bytes)).convert("RGB")
+        selfie_image = ImageOps.exif_transpose(Image.open(io.BytesIO(selfie_bytes))).convert("RGB")
         
         output = engine.verify_identity(id_image, selfie_image)
+
+        # Dynamically index the live extracted ID fields into the Spatial RAG retriever
+        global retriever
+        fields = output.get("extracted_fields", {})
+        live_chunks = []
+        boxes_by_label = {b["label"]: b["box_2d"] for b in output.get("layout_boxes", [])}
+        if fields.get("name") and fields["name"] != "Not detected":
+            live_chunks.append({"text": f"Name: {fields['name']}", "box_2d": boxes_by_label.get("Name", [100, 150, 140, 450]), "label": "Name"})
+        if fields.get("dob") and fields["dob"] != "Not detected":
+            live_chunks.append({"text": f"DOB: {fields['dob']}", "box_2d": boxes_by_label.get("DOB", [160, 150, 200, 400]), "label": "DOB"})
+        if fields.get("id_number") and fields["id_number"] != "Not detected":
+            live_chunks.append({"text": f"ID_Number: {fields['id_number']}", "box_2d": boxes_by_label.get("ID_Number", [220, 150, 260, 450]), "label": "ID_Number"})
+        if live_chunks:
+            live_chunks.append({
+                "text": f"Profile_Photo: Biometric match {output.get('face_match_score', 0.0):.3f} ({output.get('verification_status')})",
+                "box_2d": boxes_by_label.get("Profile_Photo", [100, 30, 260, 160]),
+                "label": "Profile_Photo",
+            })
+            compiled_chunks = IDLayoutSpatialChunker().chunk_id_fields(live_chunks)
+            retriever = IdentityHybridRetriever(compiled_chunks)
+
         return output
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"KYC Verification Error: {str(e)}")
@@ -137,13 +160,17 @@ async def explain(
     try:
         ensure_initialized()
         id_bytes = await id_card.read()
-        id_image = Image.open(io.BytesIO(id_bytes)).convert("RGB")
+        id_image = ImageOps.exif_transpose(Image.open(io.BytesIO(id_bytes))).convert("RGB")
         
         selfie_bytes = await selfie.read()
-        selfie_image = Image.open(io.BytesIO(selfie_bytes)).convert("RGB")
-        
+        selfie_image = ImageOps.exif_transpose(Image.open(io.BytesIO(selfie_bytes))).convert("RGB")
+
+        # Crop to the detected ID face region so attribution highlights actual facial features
+        face_res = detect_and_match_faces(id_image, selfie_image)
+        target_face_img = face_res["id_face_crop"] if face_res.get("id_face_crop") is not None else id_image
+
         # Format tensors
-        img_id_t = torch.tensor(np.array(id_image.resize((128, 128))).transpose(2, 0, 1), dtype=torch.float32).unsqueeze(0) / 255.0
+        img_id_t = torch.tensor(np.array(target_face_img.resize((128, 128))).transpose(2, 0, 1), dtype=torch.float32).unsqueeze(0) / 255.0
         img_selfie_t = torch.tensor(np.array(selfie_image.resize((128, 128))).transpose(2, 0, 1), dtype=torch.float32).unsqueeze(0) / 255.0
         
         attribution = visualizer.compute_face_match_attribution(
@@ -159,7 +186,7 @@ async def explain(
         import matplotlib.pyplot as plt
         
         fig, ax = plt.subplots(figsize=(5, 5))
-        ax.imshow(id_image.resize((128, 128)))
+        ax.imshow(target_face_img.resize((128, 128)))
         ax.imshow(attribution, cmap='jet', alpha=0.45)
         ax.axis('off')
         
@@ -376,7 +403,7 @@ async def vlm_predict(
     prompt: str = Form(...)
 ):
     try:
-        id_image = Image.open(io.BytesIO(await id_card.read())).convert("RGB")
+        id_image = ImageOps.exif_transpose(Image.open(io.BytesIO(await id_card.read()))).convert("RGB")
         model = vlm_registry.get_model(model_name)
         result = model.predict(id_image, prompt)
         return result

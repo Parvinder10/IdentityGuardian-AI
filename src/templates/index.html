@@ -765,8 +765,12 @@
                     <div class="upload-box" style="position: relative;">
                         <div id="selfie-static-view" style="display: flex; flex-direction: column; align-items: center; justify-content: center; width: 100%; height: 100%;">
                             <div class="upload-icon">📸</div>
-                            <div class="upload-label">Webcam Selfie</div>
-                            <button class="webcam-btn" onclick="startWebcam()" style="margin-top: 10px; width: auto; font-size: 10px; padding: 5px 12px; box-shadow: none;">Open Camera</button>
+                            <div class="upload-label">Webcam / Selfie Photo</div>
+                            <div style="display: flex; gap: 8px; margin-top: 10px; z-index: 15;">
+                                <button type="button" class="webcam-btn" onclick="startWebcam()" style="width: auto; font-size: 10px; padding: 5px 12px; box-shadow: none;">Open Camera</button>
+                                <label for="selfie-file-input" class="webcam-btn" style="background: rgba(255,255,255,0.12); color: var(--text-main); border: 1px solid var(--border-color); width: auto; font-size: 10px; padding: 5px 12px; cursor: pointer;">Upload File</label>
+                            </div>
+                            <input type="file" id="selfie-file-input" accept="image/*" style="display: none;" onchange="handleSelfieUpload()">
                             <img id="selfie-preview" class="preview-img" alt="Selfie Preview">
                         </div>
 
@@ -2184,6 +2188,52 @@
             }, 'image/png');
         }
 
+        function handleSelfieUpload() {
+            const file = document.getElementById('selfie-file-input').files[0];
+            if (file) {
+                capturedSelfieBlob = file;
+                const preview = document.getElementById('selfie-preview');
+                preview.src = URL.createObjectURL(file);
+                preview.style.display = 'block';
+            }
+        }
+
+        async function compressImageIfNeeded(fileOrBlob, maxDim = 1600) {
+            if (!fileOrBlob || fileOrBlob.size <= 1500000) {
+                return fileOrBlob;
+            }
+            return new Promise((resolve) => {
+                const img = new Image();
+                img.onload = () => {
+                    let w = img.width, h = img.height;
+                    if (Math.max(w, h) > maxDim) {
+                        const scale = maxDim / Math.max(w, h);
+                        w = Math.round(w * scale);
+                        h = Math.round(h * scale);
+                    }
+                    const canvas = document.createElement('canvas');
+                    canvas.width = w;
+                    canvas.height = h;
+                    canvas.getContext('2d').drawImage(img, 0, 0, w, h);
+                    canvas.toBlob((blob) => resolve(blob || fileOrBlob), 'image/jpeg', 0.92);
+                };
+                img.onerror = () => resolve(fileOrBlob);
+                img.src = URL.createObjectURL(fileOrBlob);
+            });
+        }
+
+        function createBlankPngBlob() {
+            return new Promise((resolve) => {
+                const canvas = document.createElement('canvas');
+                canvas.width = 64;
+                canvas.height = 64;
+                const ctx = canvas.getContext('2d');
+                ctx.fillStyle = '#ffffff';
+                ctx.fillRect(0, 0, 64, 64);
+                canvas.toBlob((blob) => resolve(blob), 'image/png');
+            });
+        }
+
         function previewFile(inputId, imgId) {
             const file = document.getElementById(inputId).files[0];
             const preview = document.getElementById(imgId);
@@ -2211,23 +2261,66 @@
             }
         }
 
+        function renderVerificationResults(result) {
+            updateStatusBadge(result.verification_status, result.forgery_detected);
+            const matchText = result.face_match_score.toFixed(4) + (result.id_face_detected && result.selfie_face_detected ? '' : ' (Face missing)');
+            document.getElementById('biometric-coef').innerText = matchText;
+
+            const fieldsBody = document.getElementById('extracted-fields-body');
+            fieldsBody.innerHTML = '';
+            const hiddenKeys = new Set(['debate_logs', 'validation_notes', 'valid_format']);
+            for (const [key, val] of Object.entries(result.extracted_fields || {})) {
+                if (!hiddenKeys.has(key)) {
+                    fieldsBody.innerHTML += `<tr><td><strong>${key.replace('_', ' ').toUpperCase()}</strong></td><td>${val}</td></tr>`;
+                }
+            }
+            if (typeof result.ocr_confidence === 'number') {
+                fieldsBody.innerHTML += `<tr><td><strong>OCR CONFIDENCE</strong></td><td>${(result.ocr_confidence * 100).toFixed(1)}%</td></tr>`;
+            }
+
+            const forgeryContainer = document.getElementById('forgery-status');
+            if (result.forgery_detected) {
+                forgeryContainer.innerHTML = `<span style="color: var(--danger)">🚨 SPOOF TAMPER DETECTED</span><br><small style="color: var(--text-sub)">${result.forgery_details || ''}</small>`;
+            } else {
+                forgeryContainer.innerHTML = `<span style="color: var(--success)">✅ Authentic Template</span><br><small style="color: var(--text-sub)">${result.forgery_details || ''}</small>`;
+            }
+
+            const selfHealingContainer = document.getElementById('self-healing-status');
+            const notes = result.extracted_fields?.validation_notes || result.extracted_fields?.debate_logs || '';
+            if (result.self_healing_applied) {
+                selfHealingContainer.innerHTML = `<span style="color: #ffb300">Active Recovery Applied</span><br><small>${notes || 'Contrast & resolution enhanced.'}</small>`;
+            } else {
+                selfHealingContainer.innerHTML = notes ? `<span style="color: var(--success)">Direct Match</span><br><small>${notes}</small>` : 'No threshold fallbacks triggered.';
+            }
+
+            if (result.active_learning_routed) {
+                activeLearningCounter++;
+                document.getElementById('al-routed').innerText = `${activeLearningCounter} logs`;
+            }
+
+            drawBoundingBoxes(result.layout_boxes || []);
+        }
+
         async function executeStaticVerification() {
-            const idFile = document.getElementById('id-input').files[0];
-            const selfieFile = capturedSelfieBlob;
+            const rawIdFile = document.getElementById('id-input').files[0];
+            const rawSelfieFile = capturedSelfieBlob;
             
-            if (!idFile || !selfieFile) {
-                alert("Please select both an ID Card and Selfie snapshot first.");
+            if (!rawIdFile || !rawSelfieFile) {
+                alert("Please select both an ID Card and Selfie snapshot/upload first.");
                 return;
             }
 
             const loader = document.getElementById('verify-loader');
             loader.style.display = 'block';
 
-            const formData = new FormData();
-            formData.append("id_card", idFile);
-            formData.append("selfie", selfieFile, "selfie_webcam.png");
-
             try {
+                const idFile = await compressImageIfNeeded(rawIdFile);
+                const selfieFile = await compressImageIfNeeded(rawSelfieFile);
+
+                const formData = new FormData();
+                formData.append("id_card", idFile, rawIdFile.name || "id_card.jpg");
+                formData.append("selfie", selfieFile, "selfie.jpg");
+
                 const response = await fetch("/verify", {
                     method: "POST",
                     body: formData
@@ -2238,51 +2331,20 @@
                     return;
                 }
                 const result = await response.json();
-                
-                updateStatusBadge(result.verification_status, result.forgery_detected);
-                document.getElementById('biometric-coef').innerText = result.face_match_score.toFixed(4);
-                
-                const fieldsBody = document.getElementById('extracted-fields-body');
-                fieldsBody.innerHTML = '';
-                for (const [key, val] of Object.entries(result.extracted_fields)) {
-                    if (key !== 'debate_logs') {
-                        fieldsBody.innerHTML += `<tr><td><strong>${key.toUpperCase()}</strong></td><td>${val}</td></tr>`;
-                    }
-                }
-
-                const forgeryContainer = document.getElementById('forgery-status');
-                if (result.forgery_detected) {
-                    forgeryContainer.innerHTML = '<span style="color: var(--danger)">🚨 SPOOF TAMPER DETECTED</span>';
-                } else {
-                    forgeryContainer.innerHTML = '<span style="color: var(--success)">✅ Authentic Template</span>';
-                }
-
-                const selfHealingContainer = document.getElementById('self-healing-status');
-                if (result.self_healing_applied) {
-                    selfHealingContainer.innerHTML = `<span style="color: #ffb300">Enabled</span><br><small>${result.extracted_fields.debate_logs || 'Zoom-in crops resolution enhanced.'}</small>`;
-                } else {
-                    selfHealingContainer.innerHTML = 'No threshold fallbacks triggered.';
-                }
-
-                if (result.active_learning_routed) {
-                    activeLearningCounter++;
-                    document.getElementById('al-routed').innerText = `${activeLearningCounter} logs`;
-                }
-
-                drawBoundingBoxes(result.layout_boxes);
+                renderVerificationResults(result);
                 fetchExplainability(idFile, selfieFile);
 
             } catch (err) {
                 console.error(err);
-                alert("Verification request failed. Details: " + err.message + "\nStack: " + err.stack);
+                alert("Verification request failed. Details: " + err.message);
             } finally {
                 loader.style.display = 'none';
             }
         }
 
         async function executeAdaptiveFlow() {
-            const idFile = document.getElementById('id-input').files[0];
-            if (!idFile) {
+            const rawIdFile = document.getElementById('id-input').files[0];
+            if (!rawIdFile) {
                 alert("Upload an ID Card image to start Step 1.");
                 return;
             }
@@ -2291,13 +2353,14 @@
             loader.style.display = 'block';
 
             try {
+                const idFile = await compressImageIfNeeded(rawIdFile);
                 if (currentAdaptiveStep === 1) {
                     appendAdaptiveLog("[Step 1] Reading ID Layout & extracting OCR text...");
                     const formData = new FormData();
-                    formData.append("id_card", idFile);
+                    formData.append("id_card", idFile, rawIdFile.name || "id_card.jpg");
                     
-                    const dummyBlob = capturedSelfieBlob || new Blob([new Uint8Array(100)], {type: 'image/png'});
-                    formData.append("selfie", dummyBlob, "selfie_step1.png");
+                    const step1Selfie = capturedSelfieBlob ? await compressImageIfNeeded(capturedSelfieBlob) : await createBlankPngBlob();
+                    formData.append("selfie", step1Selfie, "selfie_step1.png");
                     
                     const response = await fetch("/verify", {
                         method: "POST",
@@ -2305,27 +2368,23 @@
                     });
                     const result = await response.json();
                     
-                    currentVerificationState.ocr_errors = (result.extracted_fields.name === 'Jane Doe' ? 0.35 : 0.0);
+                    const conf = typeof result.ocr_confidence === 'number' ? result.ocr_confidence : 0.0;
+                    currentVerificationState.ocr_errors = result.extracted_fields?.name === 'Not detected' ? Math.max(0.35, 1.0 - conf) : Math.max(0.0, 1.0 - conf);
                     currentVerificationState.forgery_detected = result.forgery_detected;
-                    
-                    const fieldsBody = document.getElementById('extracted-fields-body');
-                    fieldsBody.innerHTML = '';
-                    for (const [key, val] of Object.entries(result.extracted_fields)) {
-                        fieldsBody.innerHTML += `<tr><td><strong>${key.toUpperCase()}</strong></td><td>${val}</td></tr>`;
-                    }
-                    drawBoundingBoxes(result.layout_boxes);
+                    renderVerificationResults(result);
                     
                     await runAdaptiveVerifyStep();
                 } else if (currentAdaptiveStep === 2) {
                     if (!capturedSelfieBlob) {
-                        alert("Planner requested a Selfie. Please open camera and capture snapshot first.");
+                        alert("Planner requested a Selfie. Please capture a webcam snapshot or upload a selfie photo first.");
                         loader.style.display = 'none';
                         return;
                     }
-                    appendAdaptiveLog("[Step 2] Comparing face crops against live webcam selfie...");
+                    const selfieFile = await compressImageIfNeeded(capturedSelfieBlob);
+                    appendAdaptiveLog("[Step 2] Comparing face crops against live selfie...");
                     const formData = new FormData();
-                    formData.append("id_card", idFile);
-                    formData.append("selfie", capturedSelfieBlob, "selfie_webcam.png");
+                    formData.append("id_card", idFile, rawIdFile.name || "id_card.jpg");
+                    formData.append("selfie", selfieFile, "selfie.jpg");
                     
                     const response = await fetch("/verify", {
                         method: "POST",
@@ -2334,10 +2393,10 @@
                     const result = await response.json();
                     
                     currentVerificationState.face_sim = result.face_match_score;
-                    document.getElementById('biometric-coef').innerText = result.face_match_score.toFixed(4);
+                    renderVerificationResults(result);
                     
                     await runAdaptiveVerifyStep();
-                    fetchExplainability(idFile, capturedSelfieBlob);
+                    fetchExplainability(idFile, selfieFile);
                 } else {
                     await runAdaptiveVerifyStep();
                 }
