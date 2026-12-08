@@ -8,3 +8,6 @@ venv/
 .ipynb_checkpoints/
 *.log
 ocr_raw_output.txt
+
+.vercel
+.env*
