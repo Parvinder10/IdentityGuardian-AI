@@ -1,9 +1,5 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "functions": {
-    "main.py": {
-      "maxDuration": 300,
-      "excludeFiles": "{tests/**,docs/**,.pytest_cache/**,**/__pycache__/**}"
-    }
-  }
+  "framework": "fastapi",
+  "fluid": true
 }
